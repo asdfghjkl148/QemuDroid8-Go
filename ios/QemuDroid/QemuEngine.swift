@@ -339,6 +339,9 @@ final class QemuEngine: ObservableObject {
             "-device", "virtio-blk-device,drive=vendord,bus=virtio-mmio-bus.3,romfile=",
             "-display", "none",
             "-monitor", "none",
+            // 关键：不加 -nic none 时 QEMU 会给 virt 机自动加一张默认网卡（virtio-net-pci），
+            // 它会去加载选项 ROM efi-virtio.rom，而 UTM framework 没带这个文件 → 直接报错退出。
+            "-nic", "none",
             "-qmp", "unix:qmp.sock,server=on,wait=off",                       // 相对 cwd(=tmpDir)，避开 104 字节上限
             "-chardev", "socket,id=ser0,path=serial.sock,server=on,wait=off,logfile=\(serialLogPath),logappend=on",
             "-serial", "chardev:ser0",
