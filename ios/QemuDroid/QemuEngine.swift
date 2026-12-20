@@ -303,6 +303,10 @@ final class QemuEngine: ObservableObject {
         qemuMainLoop = unsafeBitCast(loopSym, to: VoidFn.self)
         qemuCleanup = unsafeBitCast(cleanupSym, to: VoidFn.self)
 
+        // dlopen 完成后切到短目录 tmpDir：iOS 沙盒的绝对路径太长（>104 字节），
+        // 而 QEMU 的 unix socket 路径上限是 104 字节，所以 -qmp / -chardev 的 socket 一律用相对路径。
+        fm.changeCurrentDirectoryPath(tmpDir)
+
         // 5) 组装 QEMU 参数
         guard let dtbPath = Bundle.main.path(forResource: "virt-patched", ofType: "dtb") else {
             releaseFolderAccess()
@@ -333,8 +337,8 @@ final class QemuEngine: ObservableObject {
             "-device", "virtio-blk-device,drive=vendord,bus=virtio-mmio-bus.3",
             "-display", "none",
             "-monitor", "none",
-            "-qmp", "unix:\(qmpSock),server=on,wait=off",
-            "-chardev", "socket,id=ser0,path=\(serSock),server=on,wait=off,logfile=\(serialLogPath),logappend=on",
+            "-qmp", "unix:qmp.sock,server=on,wait=off",                       // 相对 cwd(=tmpDir)，避开 104 字节上限
+            "-chardev", "socket,id=ser0,path=serial.sock,server=on,wait=off,logfile=\(serialLogPath),logappend=on",
             "-serial", "chardev:ser0",
             "-no-reboot",
         ]

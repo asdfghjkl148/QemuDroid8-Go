@@ -21,6 +21,7 @@ final class AppState: ObservableObject {
 
     private let defaults = UserDefaults.standard
     private let folderKey = "imagesFolderBookmark"
+    private let folderPathKey = "imagesFolderPath"
 
     init() {
         let d = UserDefaults.standard
@@ -55,24 +56,34 @@ final class AppState: ObservableObject {
             defaults.set(data, forKey: folderKey)
         }
         imagesFolder = url
+        defaults.set(url.path, forKey: folderPathKey)
         if ok { url.stopAccessingSecurityScopedResource() }
         appendLog("已选择镜像目录：\(url.lastPathComponent)")
     }
 
     private func restoreFolder() {
-        guard let data = defaults.data(forKey: folderKey) else { return }
-        var stale = false
-        if let url = try? URL(resolvingBookmarkData: data, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale) {
-            let ok = url.startAccessingSecurityScopedResource()
-            let good = FileManager.default.fileExists(atPath: url.appendingPathComponent("kernel-ranchu").path)
-            if ok { url.stopAccessingSecurityScopedResource() }
-            if good && !stale {
+        // 1) 安全作用域书签
+        if let data = defaults.data(forKey: folderKey) {
+            var stale = false
+            if let url = try? URL(resolvingBookmarkData: data, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale) {
+                // 不在这里判断文件是否可见（安全作用域可能稍后才生效），交给预检去检查
                 imagesFolder = url
                 return
             }
+            defaults.removeObject(forKey: folderKey)
         }
-        // 书签失效（重装 App / 文件被移动）就丢掉，等用户重新选择
-        defaults.removeObject(forKey: folderKey)
+        // 2) 记录的路径（例如镜像放在 App 文稿目录里，普通路径就能访问）
+        if let p = defaults.string(forKey: folderPathKey), !p.isEmpty {
+            let u = URL(fileURLWithPath: p)
+            if FileManager.default.fileExists(atPath: u.appendingPathComponent("kernel-ranchu").path) {
+                imagesFolder = u
+                return
+            }
+        }
+        // 3) 最后在 App 文稿目录里自动找
+        if let found = findImagesFolderInDocuments() {
+            imagesFolder = found
+        }
     }
 
     /// 在 App 的「文稿」目录里放一个说明文件：一来给出操作指引，二来让「文件」App 的 我的 iPhone 里

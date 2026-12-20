@@ -34,6 +34,11 @@ struct VMHomeView: View {
             }
             .navigationTitle("QemuDroid")
             .background(Color.black.opacity(0.02))
+            .onAppear {
+                if state.imagesFolder != nil && !state.preflightRan && !state.preflightRunning {
+                    state.runPreflight()
+                }
+            }
             .sheet(isPresented: $showPicker) {
                 FolderPicker(
                     onPick: { url in
