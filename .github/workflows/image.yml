@@ -1,0 +1,38 @@
+name: Build Android 8.1 Go image
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/**'
+      - '.github/workflows/image.yml'
+
+jobs:
+  build-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install e2fsprogs / zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y e2fsprogs zip unzip
+
+      - name: Build trimmed image (arm64)
+        run: |
+          bash tools/build_image.sh "$RUNNER_TEMP/QemuDroid8-Go-arm64"
+
+      - name: Smoke check GPT + ext4
+        run: |
+          python3 tools/gpt_partition.py info "$RUNNER_TEMP/QemuDroid8-Go-arm64/system.img"
+          python3 tools/gpt_partition.py extract "$RUNNER_TEMP/QemuDroid8-Go-arm64/system.img" "$RUNNER_TEMP/check.ext4"
+          e2fsck -fn "$RUNNER_TEMP/check.ext4"
+          debugfs -R "cat /build.prop" "$RUNNER_TEMP/check.ext4" | grep "ro.config.low_ram=true"
+
+      - name: Upload image zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: QemuDroid8-Go-arm64-images
+          path: ${{ runner.temp }}/QemuDroid8-Go-arm64.zip
+          if-no-files-found: error

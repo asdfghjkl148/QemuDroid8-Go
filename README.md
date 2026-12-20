@@ -1,0 +1,132 @@
+# QemuDroid8-Go
+
+**iOS 16（A11）侧载实验项目：Android 8.1 Go Edition 风格精简镜像 + QEMU 虚拟机（M1 控制台壳）**
+
+面向 iPhone 8 / 8 Plus / X（A11，iOS 16），目标是在侧载环境下用 QEMU 跑一个按 Android Go 低内存思路裁剪的 Android 8.1（API 27，AOSP arm64）虚拟机，用来跑低码率网页流媒体。
+
+> ⚠️ 非官方项目，仅学习研究用途；不能上架 App Store；镜像基于 Google AOSP 模拟器系统镜像（Apache-2.0，NOTICE 已保留）。
+
+---
+
+## 当前状态（如实说明）
+
+| 部分 | 状态 |
+|---|---|
+| 镜像管线 `tools/`（下载官方镜像 → 裁剪 → 缩容 → 重建 GPT → 打包） | ✅ 已在本机 Linux 端到端跑通（约 2 分 20 秒） |
+| arm64 精简镜像包 `QemuDroid8-Go-arm64` | ✅ 已产出：`system.img` 2560 MiB → **640 MiB**，`userdata.img` 576 MiB → **16 MiB**，整包 zip ≈ **262 MiB** |
+| 裁剪镜像能否开机 | ✅ 已用**同一套管线**裁剪官方 x86_64 镜像并在 Android Emulator（TCG 软件模拟）上验证：`sys.boot_completed=1`，Launcher3 / SystemUI / Settings / WebView 正常，HTTP 页面可渲染（见下方截图） |
+| iOS 控制台 App（SwiftUI，iOS 16） | ⚠️ 代码已完成，提供 XcodeGen 工程和 GitHub Actions 打包未签名 IPA；**本机无 macOS，尚未实际编译验证** |
+| QEMU 内核接入（真正启动 Android） | ❌ 未开始（M2）。当前 App 里是占位引擎，点「启动」会如实提示未内嵌内核，不做假启动 |
+
+截图（x86_64 验证镜像，TCG 软件模拟，1280×720）：
+
+![开进桌面](docs/screenshots/boot-launcher-x86_64-tcg.png)
+![WebView 渲染 HTTP 页面](docs/screenshots/webview-http-x86_64-tcg.png)
+
+---
+
+## 目录结构
+
+```
+QemuDroid8-Go/
+├── tools/
+│   ├── fetch_base_image.sh      # 下载官方 AOSP Android 8.1 (API 27) 模拟器镜像 + SHA1 校验
+│   ├── build_image.sh           # 一键管线：裁剪 → 缩容 → 重建 system.img → 缩 userdata → 打 zip
+│   ├── trim_go_edition.py       # 核心：debugfs 离线删 49 个预装应用 + 写入 Go 风格 low_ram 属性
+│   ├── gpt_partition.py         # 纯 Python：GPT 分区切出 / 重建（保留分区类型 GUID 与名字）
+│   └── run_android_emulator.sh  # 在 Linux 上用 Android Emulator 验证镜像（含无 KVM 的 TCG 说明）
+├── ios/
+│   ├── project.yml              # XcodeGen 工程定义（iOS 16，无第三方依赖）
+│   └── QemuDroid/               # SwiftUI 源码：配置 / 镜像预检（SHA1、ext4 魔数、API 级别）/ 控制台 / 引擎说明
+├── docs/
+│   ├── compatibility.md         # A11 + iOS 16 现实边界（为什么只能 TCG、内存、CA 证书问题）
+│   ├── architecture.md          # 镜像管线与 App 结构
+│   ├── roadmap.md               # M1 → M4 里程碑（M2 引擎接入是重点）
+│   └── screenshots/
+└── .github/workflows/
+    ├── ios.yml                  # macos-14 + XcodeGen → 未签名 IPA artifact
+    └── image.yml                # ubuntu-latest 重跑裁剪管线 → 镜像 zip artifact
+```
+
+---
+
+## 快速开始
+
+### 1. 生成精简镜像（任意 Linux，依赖：e2fsprogs / python3 / curl / unzip / zip）
+
+```bash
+bash tools/build_image.sh out/QemuDroid8-Go-arm64
+# 产物：out/QemuDroid8-Go-arm64/{kernel-ranchu,ramdisk.img,system.img,vendor.img,userdata.img,encryptionkey.img,...}
+# 以及 out/QemuDroid8-Go-arm64.zip
+```
+
+可选：`ABI=x86_64 bash tools/build_image.sh out/QemuDroid8-Go-x86_64` 生成 x86_64 版，用于在 PC 模拟器上验证。
+
+### 2. iOS App（GitHub Actions 出未签名 IPA）
+
+推到 GitHub 的 `main` 分支后，在 Actions 里选 **Build unsigned IPA**（或等 push 自动触发），下载 `QemuDroid-unsigned-ipa` artifact，用爱思助手 / Sideloadly / AltStore 等侧载。
+
+本地有 Mac 时：
+
+```bash
+brew install xcodegen
+cd ios && xcodegen generate
+open QemuDroid.xcodeproj   # 选真机，关掉自动签名或填自己的 Team
+```
+
+### 3. App 里做什么
+
+1. 把 `QemuDroid8-Go-arm64.zip` 解压到「文件」App 的某个文件夹；
+2. 打开 QemuDroid →「虚拟机」→ 选择镜像文件夹；
+3. 自动预检：6 个必需文件是否齐全、ext4/GPT 魔数、`source.properties` 是否 API 27 / arm64-v8a、`build.prop` 是否开着 `ro.config.low_ram=true`，并计算 `system.img` 的 SHA1 前缀；
+4. 调整内存 / 核心 / 分辨率 / 低内存开关，在「控制台」查看配置摘要与日志；
+5. 「启动虚拟机」：M1 构建会提示未内嵌 QEMU 内核（M2 接入）。
+
+---
+
+## 裁剪内容摘要
+
+`trim_go_edition.py` 删除 AOSP 8.1 `sdk_phone_arm64` 自带的 **49 个应用目录**，保留开机与上网必需的组件：
+
+- **删除**：Music、Gallery2、Camera2、DeskClock、Calendar、Email、messaging、QuickSearchBox、BasicDreams、三种壁纸/验证器、EasterEgg、打印三件套、HTMLViewer、OpenWnn、SoftKeyboard、ExactCalculator、Development、Dialer、Contacts、ContactsProvider、TeleService、Telecom、TelephonyProvider、MmsService、CellBroadcastReceiver、BlockedNumberProvider、CarrierConfig、CalendarProvider、FusedLocation、StatementService、BackupRestoreConfirmation、SharedStorageBackup、MtpDocumentsProvider、ProxyHandler、ManagedProvisioning、VpnDialogs、CtsShimPrivPrebuilt、SdkSetup 等；
+- **保留并校验存在**：Launcher3、SystemUI、Settings、SettingsProvider、MediaProvider、DownloadProvider(+Ui)、DocumentsUI、ExternalStorageProvider、PackageInstaller、InputDevices、DefaultContainerService、StorageManager、Shell、ExtServices、Browser2、webview、LatinIME、ExtShared；
+- **写入 `/system/build.prop`**（保留原权限 0644、root 属主与 `security.selinux` 标签）：
+  `ro.config.low_ram=true`、`ro.config.max_starting_bg=4`、`ro.sys.fw.bg_apps_limit=8`、`ro.sys.fw.use_trim_settings=true`、`ro.sys.fw.trim_enable_memory=128000000` 等 Go 风格低内存属性；
+- 之后 `resize2fs -M` 把 ext4 缩到最小（system 640 MiB，userdata 16 MiB），用 `gpt_partition.py` 重建 GPT 还原成 `system.img`。
+
+---
+
+## 验证记录（2026-12-20，Linux 云主机 2 核 4 GB，无 KVM）
+
+1. **镜像管线**：`tools/build_image.sh` 端到端成功；`e2fsck -fn` 干净；重建的 system.img GPT 切回与裁剪后的 ext4 逐字节一致。
+2. **开机验证**（官方 x86_64 API 27 镜像走同一管线，Android Emulator 37.4.4 + `ANDROID_I_WANT_MY_TCG=yes` 强制 TCG）：
+   - 约 45 秒 `sys.boot_completed=1`，`ro.build.version.release=8.1.0`、`ro.config.low_ram=true`；
+   - `system_server`、`com.android.systemui`、`com.android.launcher3` 正常；剩余 RAM 约 1.2 GB（1 GB 分配）。
+   - WebView Shell 打开 `http://example.com` 正常渲染；打开 B 站 / `https://example.com` 空白 → 见下方「已知问题」。
+3. **未验证**：arm64 镜像在真机（iPhone 8 Plus）或 Apple Silicon 上的启动 —— 尚无 iOS QEMU 内核（M2）。
+
+---
+
+## 已知问题 / 现实边界
+
+- **A11 无硬件虚拟化，iOS 16 侧载不能开 JIT**：只能 TCG 解释执行，速度非常有限；别指望 1080p 流媒体。
+- **模拟器 CA 证书库太旧**：Android 8.1 镜像只带 135 个证书，没有 Let's Encrypt ISRG Root；2026 年大量 HTTPS 站点会握手失败（实测 `https://example.com`、`https://www.bilibili.com` 空白，`http://example.com` 正常；系统网络探测到 `https://www.google.com/generate_204` 报 `Trust anchor for certification path not found`）。→ 计划在 M3/M4 给镜像更新 CA 证书库，或优先用自带证书的 App。
+- **无硬件视频硬解**：模拟环境走软件编解码（logcat 显示 `HW encoder for video/avc is not available on this device`），流媒体只能 720p 及以下低码率。
+- **emulator 37.x 拒绝在 x86_64 宿主上跑 arm64 guest**（`System image must match the host architecture`），所以本机无法直接验证 arm64 镜像。
+- **AVD 放在 FUSE/网络挂载上**时 qemu 会报 `Failed to get "write" lock`；放到 `/tmp` 或本地 ext4 即可。
+- **B 站页面在 WebView 61（2017）上加载很慢/可能不渲染**：老 WebView 对现代前端兼容性有限，属预期。
+
+---
+
+## 路线图（详见 docs/roadmap.md）
+
+- **M1（已完成）**：裁剪镜像管线 + iOS 控制台壳 + 两个 GitHub Actions。
+- **M2**：接入 QEMU / UTM 内核（TCG），让 `kernel-ranchu` 真正在 iOS 上启动。
+- **M3**：图形输出、触控/键盘映射、更新 CA 证书库。
+- **M4**：virtio-net 网络、APK 安装、低码率网页流媒体实测。
+
+## 许可
+
+- 本仓库脚本与 App 代码：MIT（见 LICENSE）。
+- 基础镜像：Google AOSP `sdk_phone_arm64`（Apache-2.0），`NOTICE.txt` 随镜像保留；请遵守 AOSP 许可。
+- 参考项目：[UTM](https://github.com/utmapp/UTM)（Apache-2.0 / GPLv2 混合，QEMU 前端）、[UTM SE](https://apps.apple.com/app/id1564628856)。

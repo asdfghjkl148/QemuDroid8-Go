@@ -1,0 +1,12 @@
+# 构建产物
+out/
+base/
+*.ipa
+*.xcuserstate
+ios/QemuDroid.xcodeproj/
+ios/build/
+ios/out/
+ios/QemuDroid/Info.plist
+.DS_Store
+__pycache__/
+build/
