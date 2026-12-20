@@ -44,15 +44,23 @@ enum QMPError: Error, LocalizedError {
 final class QMPClient {
     private var fd: Int32 = -1
     private var buf = Data()
+    /// 最近一次 init 失败的原因（诊断用）
+    static var lastError = ""
 
     init?(path: String, timeoutSec: TimeInterval = 4) {
         fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return nil }
+        guard fd >= 0 else {
+            QMPClient.lastError = "socket() errno=\(errno)"
+            return nil
+        }
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(path.utf8CString)
         let cap = MemoryLayout.size(ofValue: addr.sun_path)
-        guard bytes.count <= cap else { Darwin.close(fd); fd = -1; return nil }
+        guard bytes.count <= cap else {
+            QMPClient.lastError = "path too long (\(bytes.count)B)"
+            Darwin.close(fd); fd = -1; return nil
+        }
         withUnsafeMutableBytes(of: &addr.sun_path) { dst in
             bytes.withUnsafeBytes { src in dst.copyBytes(from: src) }
         }
@@ -61,7 +69,11 @@ final class QMPClient {
                 connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard rc == 0 else { Darwin.close(fd); fd = -1; return nil }
+        guard rc == 0 else {
+            QMPClient.lastError = "connect errno=\(errno) (\(String(cString: strerror(errno)))) path=\(path)"
+            Darwin.close(fd); fd = -1; return nil
+        }
+        QMPClient.lastError = "connected"
         var tv = timeval(tv_sec: Int(timeoutSec), tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
@@ -215,7 +227,7 @@ final class QemuEngine: ObservableObject {
         guard let fh = FileHandle(forReadingAtPath: diagLogPath) else { return [] }
         defer { try? fh.close() }
         let size = (try? fh.seekToEnd()) ?? 0
-        let want: UInt64 = 8192
+        let want: UInt64 = 16384
         let start = size > want ? size - want : 0
         try? fh.seek(toOffset: start)
         guard let data = try? fh.readToEnd() else { return [] }
@@ -305,7 +317,8 @@ final class QemuEngine: ObservableObject {
 
         // dlopen 完成后切到短目录 tmpDir：iOS 沙盒的绝对路径太长（>104 字节），
         // 而 QEMU 的 unix socket 路径上限是 104 字节，所以 -qmp / -chardev 的 socket 一律用相对路径。
-        fm.changeCurrentDirectoryPath(tmpDir)
+        let chdirOK = fm.changeCurrentDirectoryPath(tmpDir)
+        diagNote("[engine] dlopen+dlsym ok, chdir(tmpDir)=\(chdirOK) cwd=\(fm.currentDirectoryPath)")
 
         // 5) 组装 QEMU 参数
         guard let dtbPath = Bundle.main.path(forResource: "virt-patched", ofType: "dtb") else {
@@ -346,6 +359,7 @@ final class QemuEngine: ObservableObject {
             "-no-reboot",
         ]
         log("QEMU 参数: " + args.joined(separator: " "))
+        diagNote("[engine] argv: " + args.joined(separator: " "))
 
         // 6) 环境变量（QEMU/GLib 需要可写 tmp）
         setenv("TMPDIR", tmpDir, 1)
@@ -369,6 +383,7 @@ final class QemuEngine: ObservableObject {
         pthread_attr_setstacksize(&attr, 8 * 1024 * 1024)   // 默认 512KB 对 QEMU 太小
         let rc = pthread_create(&thread, &attr, qemuThreadEntry, nil)
         pthread_attr_destroy(&attr)
+        diagNote("[engine] pthread_create rc=\(rc)")
         if rc != 0 {
             running = false
             releaseFolderAccess()
@@ -384,6 +399,14 @@ final class QemuEngine: ObservableObject {
         workQueue.asyncAfter(deadline: .now() + (attempt == 0 ? 0.4 : 0.5)) { [weak self] in
             guard let self = self, self.running else { return }
             self.readDiagNewLines()
+            let elapsed = Date().timeIntervalSince(self.startDate ?? Date())
+            if attempt < 14 || attempt % 20 == 0 {
+                self.diagNote(String(format: "[qmp] probe #%d t=%.1fs connect=%@", attempt, elapsed, QMPClient.lastError))
+            }
+            if [0, 2, 6, 20, 60, 120, 180, 239].contains(attempt) {
+                self.diagNote("[qmp]   tmpDir: \(self.describeTmpDir())")
+                self.diagNote("[qmp]   serial: \(self.serialTailShort())")
+            }
             if let c = QMPClient(path: path) {
                 do {
                     _ = try c.readMessage()                    // QMP greeting
@@ -394,6 +417,9 @@ final class QemuEngine: ObservableObject {
                     self.startTimers()
                     return
                 } catch {
+                    if attempt < 14 || attempt % 20 == 0 {
+                        self.diagNote("[qmp]   connected but handshake failed: \(error.localizedDescription)")
+                    }
                     c.close()
                 }
             }
@@ -408,6 +434,7 @@ final class QemuEngine: ObservableObject {
 
     // MARK: - QEMU 线程体
     fileprivate func runQemuThread() {
+        diagNote("[thread] qemu_init begin")
         var argvPtrs: [UnsafePointer<CChar>?] = cArgv.map { UnsafePointer($0) }
         argvPtrs.append(nil)
         var envpPtrs: [UnsafePointer<CChar>?] = cEnvp.map { UnsafePointer($0) }
@@ -420,16 +447,22 @@ final class QemuEngine: ObservableObject {
                 }
             }
         }
+        diagNote("[thread] qemu_init returned \(rc)")
         if rc == 0 {
+            diagNote("[thread] qemu_main_loop begin")
             qemuMainLoop?()
+            diagNote("[thread] qemu_main_loop returned, qemu_cleanup begin")
             qemuCleanup?()
+            diagNote("[thread] qemu_cleanup done")
         }
+        diagNote("[thread] QEMU thread exiting (rc=\(rc))")
         DispatchQueue.main.async { [weak self] in
             self?.threadDidExit(code: rc)
         }
     }
 
     private func threadDidExit(code: Int32) {
+        diagNote("[engine] threadDidExit rc=\(code)")
         stopTimers()
         qmp?.close()
         qmp = nil
@@ -529,6 +562,43 @@ final class QemuEngine: ObservableObject {
         readDiagNewLines()
         let hb = String(format: "[hb] t=%ds mem=%.0fMB fps=%.1f", elapsed, Self.memoryFootprintMB(), f)
         hb.withCString { qd_diag_note($0) }
+    }
+
+    private func diagNote(_ s: String) {
+        s.withCString { qd_diag_note($0) }
+    }
+
+    /// tmpDir 里各文件/套接字的名字与类型（确认 QEMU 是否真的建出了 qmp.sock）
+    private func describeTmpDir() -> String {
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(atPath: tmpDir)) ?? []
+        var out: [String] = []
+        for n in names.sorted() where !n.hasPrefix("frame") {
+            var st = stat()
+            if stat(tmpDir + "/" + n, &st) == 0 {
+                let fmt = UInt32(st.st_mode) & UInt32(S_IFMT)
+                let kind: String
+                if fmt == UInt32(S_IFSOCK) { kind = "sock" }
+                else if fmt == UInt32(S_IFREG) { kind = "file(\(st.st_size)B)" }
+                else { kind = "other" }
+                out.append("\(n)=\(kind)")
+            }
+        }
+        return out.isEmpty ? "(empty)" : out.joined(separator: ", ")
+    }
+
+    /// 串口日志（内核 earlycon / init 输出）末尾一小段，单行化
+    private func serialTailShort(_ maxBytes: Int = 900) -> String {
+        guard let fh = FileHandle(forReadingAtPath: serialLogPath) else { return "(no serial.log)" }
+        defer { try? fh.close() }
+        let size = (try? fh.seekToEnd()) ?? 0
+        let start = size > UInt64(maxBytes) ? size - UInt64(maxBytes) : 0
+        try? fh.seek(toOffset: start)
+        guard let d = try? fh.readToEnd() else { return "" }
+        let t = String(decoding: d, as: UTF8.self)
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: " | ")
+        return t.isEmpty ? "(empty)" : t
     }
 
     /// 把 qd-diag.log 里新写入的内容（QEMU 的 stderr、exit/信号报告）搬进运行日志面板

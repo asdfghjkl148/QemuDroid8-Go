@@ -34,7 +34,7 @@ final class AppState: ObservableObject {
         prepareDocumentsFolder()
         appendLog("QemuDroid 控制台已启动")
         // 上次引擎运行留下的诊断日志（例如闪退时 QEMU 打印的错误 / exit / 信号）
-        let diag = QemuEngine.previousDiagTail(maxLines: 24)
+        let diag = QemuEngine.previousDiagTail(maxLines: 60)
         if !diag.isEmpty {
             appendLog("—— 上次引擎诊断日志（末尾）——")
             for line in diag { appendLog(line) }
