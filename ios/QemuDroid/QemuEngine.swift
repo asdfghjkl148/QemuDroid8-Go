@@ -392,7 +392,9 @@ final class QemuEngine: ObservableObject {
         log("已启动 QEMU 线程（\(config.cores) 核 / \(config.ramMB) MB）")
 
         // 8) 等待 QMP 就绪
-        waitForQMP(path: qmpSock, attempt: 0)
+        // 注意：进程 cwd 已切到 tmpDir，这里必须用短的相对路径 "qmp.sock" 去 connect ——
+        // iOS 沙盒的绝对路径有 100+ 字节，超过 sockaddr_un.sun_path 的 104 字节上限（0.5.5 里正是因此连不上）。
+        waitForQMP(path: "qmp.sock", attempt: 0)
     }
 
     private func waitForQMP(path: String, attempt: Int) {

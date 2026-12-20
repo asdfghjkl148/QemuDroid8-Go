@@ -24,8 +24,8 @@ targets:
       path: QemuDroid/Info.plist
       properties:
         CFBundleDisplayName: QemuDroid
-        CFBundleShortVersionString: "0.5.5"
-        CFBundleVersion: "10"
+        CFBundleShortVersionString: "0.5.6"
+        CFBundleVersion: "11"
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
