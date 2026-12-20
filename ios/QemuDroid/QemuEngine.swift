@@ -186,6 +186,7 @@ final class QemuEngine: ObservableObject {
     private var startDate: Date?
     private var running = false
     private var lastFrameData: Data?
+    private var firstPaintSeen = false
     private var fpsWindowStart = Date()
     private var fpsWindowCount = 0
     private var lastSerialReadAt: Date = .distantPast
@@ -257,6 +258,8 @@ final class QemuEngine: ObservableObject {
         running = true
         startDate = Date()
         lastFrameData = nil
+        firstPaintSeen = false
+        frame = nil
         fpsWindowStart = Date(); fpsWindowCount = 0
         setPhase(.loading)
         launchQueue.async { [weak self] in
@@ -508,7 +511,7 @@ final class QemuEngine: ObservableObject {
         workQueue.async { [weak self] in
             guard let self = self else { return }
             let ft = DispatchSource.makeTimerSource(queue: self.workQueue)
-            ft.schedule(deadline: .now() + 0.8, repeating: 0.32, leeway: .milliseconds(40))
+            ft.schedule(deadline: .now() + 0.8, repeating: 1.0, leeway: .milliseconds(80))
             ft.setEventHandler { [weak self] in self?.grabFrame() }
             ft.resume()
             self.frameTimer = ft
@@ -532,6 +535,20 @@ final class QemuEngine: ObservableObject {
             _ = try c.hmp("pmemsave 0x\(String(Self.fbPhys, radix: 16)) \(Self.fbBytes) \"\(framePath)\"")
             guard let data = FileManager.default.contents(atPath: framePath), data.count == Self.fbBytes else { return }
             if let last = lastFrameData, last == data { return }   // 画面没变
+            // 全黑帧：Guest 还没往显存里画过东西（内核/init 阶段）。不算首帧，
+            // 否则运行页会被一张纯黑图占住，“等待画面”的提示永远看不到。
+            if !firstPaintSeen && !data.contains(where: { $0 != 0 }) {
+                lastFrameData = data
+                return
+            }
+            if !firstPaintSeen {
+                firstPaintSeen = true
+                let secs = Int(Date().timeIntervalSince(startDate ?? Date()))
+                let note = "[paint] 首次出现非黑画面 t=\(secs)s"
+                diagNote(note); log(note)
+                // 首帧出现后切回 0.32s 轮询，运行更跟手
+                frameTimer?.schedule(deadline: .now() + 0.32, repeating: 0.32, leeway: .milliseconds(40))
+            }
             lastFrameData = data
             guard let img = Self.makeImage(from: data) else { return }
             fpsWindowCount += 1

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 虚拟机运行画面：全屏显示 QEMU 引擎通过 QMP 抓回的 simple-framebuffer 画面。
 struct VMRunView: View {
@@ -19,7 +20,12 @@ struct VMRunView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .onAppear {
+            // TCI 首次冷启动要等好几分钟：运行页停留期间不让系统自动锁屏（锁屏会把 App 挂起，QEMU 跟着冻住）
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
         .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
             if engine.phase == .running || engine.phase == .booting || engine.phase == .loading {
                 engine.stop()
             }
@@ -48,7 +54,7 @@ struct VMRunView: View {
                         Text(engine.phase.label)
                             .font(.subheadline)
                             .foregroundStyle(.white.opacity(0.85))
-                        Text("Android 8.1 Go 首次冷启动在 TCG 解释执行下约需 3~6 分钟，\n画面会先黑屏，随后出现 Android 开机动画。")
+                        Text("Android 8.1 Go 首次冷启动：电脑模拟器实测约 2 分钟出画面、\n2 分半进桌面；手机 TCI 解释执行会慢数倍（8~15 分钟）。\n这期间全黑是正常的，请保持亮屏、停在本页耐心等待。")
                             .font(.caption)
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.white.opacity(0.55))
