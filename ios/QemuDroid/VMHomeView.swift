@@ -34,18 +34,19 @@ struct VMHomeView: View {
             }
             .navigationTitle("QemuDroid")
             .background(Color.black.opacity(0.02))
-            .fileImporter(isPresented: $showPicker,
-                          allowedContentTypes: [.folder],
-                          allowsMultipleSelection: false) { result in
-                switch result {
-                case .success(let urls):
-                    if let url = urls.first {
+            .sheet(isPresented: $showPicker) {
+                FolderPicker(
+                    onPick: { url in
+                        showPicker = false
                         state.setImagesFolder(url)
                         state.runPreflight()
+                    },
+                    onCancel: {
+                        showPicker = false
+                        state.appendLog("已取消选择文件夹")
                     }
-                case .failure(let error):
-                    state.appendLog("选择目录失败：\(error.localizedDescription)")
-                }
+                )
+                .ignoresSafeArea()
             }
             .alert("提示", isPresented: Binding(
                 get: { alertMessage != nil },

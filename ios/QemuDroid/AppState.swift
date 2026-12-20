@@ -30,6 +30,7 @@ final class AppState: ObservableObject {
         height = d.object(forKey: "height") as? Int ?? 720
         lowRAM = d.object(forKey: "lowRAM") as? Bool ?? true
         restoreFolder()
+        prepareDocumentsFolder()
         appendLog("QemuDroid 控制台已启动")
     }
 
@@ -66,6 +67,24 @@ final class AppState: ObservableObject {
         }
         // 书签失效（重装 App / 文件被移动）就丢掉，等用户重新选择
         defaults.removeObject(forKey: folderKey)
+    }
+
+    /// 在 App 的「文稿」目录里放一个说明文件：一来给出操作指引，二来让「文件」App 的 我的 iPhone 里
+    /// 稳定显示出本 App 的文件夹（名字就是 QemuDroid）。
+    private func prepareDocumentsFolder() {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let fm = FileManager.default
+        let marker = docs.appendingPathComponent("QemuDroid-把镜像文件夹放这里.txt")
+        if !fm.fileExists(atPath: marker.path) {
+            let text = """
+            把解压出来的 QemuDroid8-Go-arm64 文件夹（里面应有 kernel-ranchu、system.img 等 11 个文件）
+            整个「移动」或「拷贝」到本文件夹里，然后回到 QemuDroid App，点「在 App 文稿目录里自动查找」。
+
+            也可以直接点「选择镜像文件夹」去选它。
+            """
+            try? text.write(to: marker, atomically: true, encoding: .utf8)
+        }
+        appendLog("App 文稿目录：\(docs.path)")
     }
 
     // MARK: - App 文稿目录自动查找（不用文件选择器）
