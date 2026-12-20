@@ -123,6 +123,12 @@ final class QMPClient {
     }
 }
 
+@_silgen_name("qd_diag_init")
+private func qd_diag_init(_ path: UnsafePointer<CChar>)
+
+@_silgen_name("qd_diag_note")
+private func qd_diag_note(_ s: UnsafePointer<CChar>)
+
 private func qemuThreadEntry(_ arg: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
     QemuEngine.shared.runQemuThread()
     return nil
@@ -153,6 +159,8 @@ final class QemuEngine: ObservableObject {
 
     // MARK: - 内部
     private let workQueue = DispatchQueue(label: "qemudroid.engine.io", qos: .userInitiated)
+    private let launchQueue = DispatchQueue(label: "qemudroid.engine.launch", qos: .userInitiated)
+    private var diagOffset: UInt64 = 0
     private var qmp: QMPClient?
     private var handle: UnsafeMutableRawPointer?
     private var thread: pthread_t?
@@ -195,10 +203,63 @@ final class QemuEngine: ObservableObject {
         DispatchQueue.main.async { self.phase = p }
     }
 
+    // MARK: - 诊断日志路径（App 文稿目录，重启 App 后还能看到上次运行的诊断）
+    static var diagLogPath: String {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return docs.appendingPathComponent("qd-diag.log").path
+    }
+
+    /// 读取上一次运行留下的诊断日志末尾几行（闪退后重新打开 App 时在「控制台」展示）
+    static func previousDiagTail(maxLines: Int = 24) -> [String] {
+        guard let fh = FileHandle(forReadingAtPath: diagLogPath) else { return [] }
+        defer { try? fh.close() }
+        let size = (try? fh.seekToEnd()) ?? 0
+        let want: UInt64 = 8192
+        let start = size > want ? size - want : 0
+        try? fh.seek(toOffset: start)
+        guard let data = try? fh.readToEnd() else { return [] }
+        let text = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\r", with: "")
+        let lines = text.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+        return Array(lines.suffix(maxLines))
+    }
+
+    /// 当前进程物理内存占用（MB），用来判断是否被系统内存压力杀掉（jetsam）
+    static func memoryFootprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let kr: kern_return_t = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return 0 }
+        return Double(info.phys_footprint) / 1_048_576.0
+    }
+
     // MARK: - 启动
+    // 注意：dlopen（200 MB 的 framework）与 QEMU 线程创建都放到后台队列，避免阻塞主线程；
+    // 出错时不再抛异常，而是把 phase 置为 .failed（运行页会显示原因，控制台会记日志）。
     func start(config: EngineConfig, imagesFolder: URL) throws {
         guard !running else { return }
+        running = true
+        startDate = Date()
+        lastFrameData = nil
+        fpsWindowStart = Date(); fpsWindowCount = 0
+        setPhase(.loading)
+        launchQueue.async { [weak self] in
+            guard let self = self else { return }
+            do {
+                try self.launchSync(config: config, imagesFolder: imagesFolder)
+            } catch {
+                self.log("启动失败：\(error.localizedDescription)")
+                self.running = false
+                self.setPhase(.failed(error.localizedDescription))
+            }
+        }
+    }
 
+    private func launchSync(config: EngineConfig, imagesFolder: URL) throws {
         // 1) 释放上一次运行的线程参数
         freeCStrings()
 
@@ -288,14 +349,17 @@ final class QemuEngine: ObservableObject {
         cEnvp = envStrings.map { strdup($0) }
 
         // 7) 起 QEMU 线程（qemu_init → qemu_main_loop → qemu_cleanup）
-        running = true
-        startDate = Date()
-        lastFrameData = nil
-        fpsWindowStart = Date(); fpsWindowCount = 0
         setPhase(.booting)
+        // 诊断日志：截断旧文件 → 把 stdout/stderr 重定向进去 → 捕获 exit()/abort()/信号
+        let diagPath = Self.diagLogPath
+        try? fm.removeItem(atPath: diagPath)
+        diagOffset = 0
+        qd_diag_init(diagPath)
+        log("诊断日志：\(diagPath)")
         var attr = pthread_attr_t()
         pthread_attr_init(&attr)
         pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0)
+        pthread_attr_setstacksize(&attr, 8 * 1024 * 1024)   // 默认 512KB 对 QEMU 太小
         let rc = pthread_create(&thread, &attr, qemuThreadEntry, nil)
         pthread_attr_destroy(&attr)
         if rc != 0 {
@@ -312,6 +376,7 @@ final class QemuEngine: ObservableObject {
     private func waitForQMP(path: String, attempt: Int) {
         workQueue.asyncAfter(deadline: .now() + (attempt == 0 ? 0.4 : 0.5)) { [weak self] in
             guard let self = self, self.running else { return }
+            self.readDiagNewLines()
             if let c = QMPClient(path: path) {
                 do {
                     _ = try c.readMessage()                    // QMP greeting
@@ -454,6 +519,24 @@ final class QemuEngine: ObservableObject {
             self.fps = f
             if !tail.isEmpty { self.serialTail = tail }
         }
+        readDiagNewLines()
+        let hb = String(format: "[hb] t=%ds mem=%.0fMB fps=%.1f", elapsed, Self.memoryFootprintMB(), f)
+        hb.withCString { qd_diag_note($0) }
+    }
+
+    /// 把 qd-diag.log 里新写入的内容（QEMU 的 stderr、exit/信号报告）搬进运行日志面板
+    private func readDiagNewLines() {
+        guard let fh = FileHandle(forReadingAtPath: Self.diagLogPath) else { return }
+        defer { try? fh.close() }
+        let size = (try? fh.seekToEnd()) ?? 0
+        if size < diagOffset { diagOffset = 0 }
+        if size == diagOffset { return }
+        try? fh.seek(toOffset: diagOffset)
+        guard let data = try? fh.readToEnd(), !data.isEmpty else { return }
+        diagOffset += UInt64(data.count)
+        let text = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\r", with: "")
+        let lines = text.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+        for line in lines.suffix(30) { log("QEMU: \(line)") }
     }
 
     private func readSerialTail() -> [String] {
