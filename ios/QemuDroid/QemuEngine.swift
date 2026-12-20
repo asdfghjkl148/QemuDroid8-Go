@@ -52,7 +52,7 @@ final class QMPClient {
         addr.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(path.utf8CString)
         let cap = MemoryLayout.size(ofValue: addr.sun_path)
-        guard bytes.count <= cap else { close(fd); fd = -1; return nil }
+        guard bytes.count <= cap else { Darwin.close(fd); fd = -1; return nil }
         withUnsafeMutableBytes(of: &addr.sun_path) { dst in
             bytes.withUnsafeBytes { src in dst.copyBytes(from: src) }
         }
@@ -61,7 +61,7 @@ final class QMPClient {
                 connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard rc == 0 else { close(fd); fd = -1; return nil }
+        guard rc == 0 else { Darwin.close(fd); fd = -1; return nil }
         var tv = timeval(tv_sec: Int(timeoutSec), tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
@@ -249,7 +249,7 @@ final class QemuEngine: ObservableObject {
         }
         let folder = imagesFolder.path
         let kernelCmdline = "console=ttyAMA0 earlycon=pl011,0x09000000 androidboot.hardware=ranchu androidboot.selinux=permissive qemu=1 loglevel=4"
-        var args: [String] = [
+        let args: [String] = [
             "qemu-aarch64-softmmu",
             "-M", "virt",
             "-cpu", "cortex-a53",
