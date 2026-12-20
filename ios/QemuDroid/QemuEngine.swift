@@ -324,17 +324,19 @@ final class QemuEngine: ObservableObject {
             "-initrd", "\(folder)/ramdisk.img",
             "-dtb", dtbPath,
             "-append", kernelCmdline,
+            // romfile= 空：禁止 QEMU 为 virtio 设备加载 efi-virtio.rom 选项 ROM
+            //（UTM 的 iOS framework 不随包附带 ROM 文件，不关掉会报 failed to find romfile "efi-virtio.rom" 并退出）
             // 磁盘钉死在固定总线上（virtio-mmio-bus.0 地址最低，内核按地址升序枚举）：
             // bus.0→vda=system、bus.1→vdb=cache、bus.2→vdc=data、bus.3→vdd=vendor，
             // 与设备树 fstab（vda1/vdd1）和 ramdisk fstab.ranchu（vdb/vdc）严格对应。
             "-drive", "if=none,id=systemd,format=raw,file=\(folder)/system.img",
-            "-device", "virtio-blk-device,drive=systemd,bus=virtio-mmio-bus.0",
+            "-device", "virtio-blk-device,drive=systemd,bus=virtio-mmio-bus.0,romfile=",
             "-drive", "if=none,id=cached,format=raw,file=\(folder)/cache.img",
-            "-device", "virtio-blk-device,drive=cached,bus=virtio-mmio-bus.1",
+            "-device", "virtio-blk-device,drive=cached,bus=virtio-mmio-bus.1,romfile=",
             "-drive", "if=none,id=userdatad,format=raw,file=\(folder)/userdata.img",
-            "-device", "virtio-blk-device,drive=userdatad,bus=virtio-mmio-bus.2",
+            "-device", "virtio-blk-device,drive=userdatad,bus=virtio-mmio-bus.2,romfile=",
             "-drive", "if=none,id=vendord,format=raw,file=\(folder)/vendor.img",
-            "-device", "virtio-blk-device,drive=vendord,bus=virtio-mmio-bus.3",
+            "-device", "virtio-blk-device,drive=vendord,bus=virtio-mmio-bus.3,romfile=",
             "-display", "none",
             "-monitor", "none",
             "-qmp", "unix:qmp.sock,server=on,wait=off",                       // 相对 cwd(=tmpDir)，避开 104 字节上限
