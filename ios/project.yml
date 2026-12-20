@@ -16,12 +16,16 @@ targets:
     platform: iOS
     sources:
       - path: QemuDroid
+        excludes:
+          - "Resources"
+      - path: QemuDroid/Resources
+        buildPhase: resources
     info:
       path: QemuDroid/Info.plist
       properties:
         CFBundleDisplayName: QemuDroid
-        CFBundleShortVersionString: "0.1.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "0.2.0"
+        CFBundleVersion: "2"
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -37,3 +41,4 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Manual
         DEVELOPMENT_TEAM: ""
+        LD_RUNPATH_SEARCH_PATHS: "@executable_path/Frameworks"

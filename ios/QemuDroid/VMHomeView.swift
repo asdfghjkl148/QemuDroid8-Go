@@ -10,7 +10,9 @@ struct ResolutionPreset: Identifiable {
 
 struct VMHomeView: View {
     @EnvironmentObject var state: AppState
+    @ObservedObject var engine = QemuEngine.shared
     @State private var showPicker = false
+    @State private var showRun = false
     @State private var alertMessage: String?
 
     private let presets = [
@@ -52,6 +54,9 @@ struct VMHomeView: View {
                 Button("好", role: .cancel) {}
             } message: {
                 Text(alertMessage ?? "")
+            }
+            .fullScreenCover(isPresented: $showRun) {
+                VMRunView().environmentObject(state)
             }
         }
     }
@@ -205,7 +210,7 @@ struct VMHomeView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.green)
 
-                Text("引擎：\(PlaceholderEngine().name) · M1 构建只包含预检与配置，点启动会如实提示未内嵌 QEMU 内核。")
+                Text("引擎：QEMU（UTM 的 iOS-TCI 构建，TCG 解释执行，无需 JIT / 开发者账号）· 固定 1280×720 显存直读。首次冷启动约 3~6 分钟。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -214,7 +219,7 @@ struct VMHomeView: View {
 
     private func startTapped() {
         state.runPreflight()
-        guard state.imagesFolder != nil else {
+        guard let folder = state.imagesFolder else {
             alertMessage = EngineError.imagesMissing.errorDescription
             return
         }
@@ -222,8 +227,15 @@ struct VMHomeView: View {
             alertMessage = "镜像预检未通过（有缺失或损坏文件），请先解决红色项。"
             return
         }
-        state.appendLog("启动请求已拦截：M1 构建未内嵌 QEMU 内核（\(state.launchSummary.replacingOccurrences(of: "\n", with: " · "))）")
-        alertMessage = EngineError.notEmbedded.errorDescription
+        let config = EngineConfig(ramMB: state.ramMB, cores: state.cores, width: 1280, height: 720, lowRAM: state.lowRAM)
+        do {
+            try engine.start(config: config, imagesFolder: folder)
+            state.appendLog("已启动虚拟机：\(state.ramMB) MB / \(state.cores) 核")
+            showRun = true
+        } catch {
+            state.appendLog("启动失败：\(error.localizedDescription)")
+            alertMessage = error.localizedDescription
+        }
     }
 
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {

@@ -26,6 +26,17 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      # QEMU 运行时：UTM 的 iOS-TCI 构建（qemu-aarch64-softmmu.framework + 21 个依赖 framework）
+      # 已裁剪并放在本仓库 Release tag "deps-ios-tci-arm64" 的资产里（约 32 MB 压缩包）。
+      - name: Fetch QEMU iOS-TCI frameworks
+        run: |
+          mkdir -p ios/Frameworks
+          curl -fL --retry 3 -o /tmp/qemu-fw.tgz \
+            https://github.com/asdfghjkl148/QemuDroid8-Go/releases/download/deps-ios-tci-arm64/qemu-ios-tci-frameworks-arm64.tar.gz
+          tar -xzf /tmp/qemu-fw.tgz -C ios
+          echo "Frameworks: $(ls ios/Frameworks | wc -l)"
+          ls ios/Frameworks
+
       - name: Generate Xcode project
         working-directory: ios
         run: xcodegen generate
@@ -45,12 +56,24 @@ jobs:
             DEVELOPMENT_TEAM="" \
             build
 
+      - name: Embed QEMU frameworks into .app
+        working-directory: ios
+        run: |
+          APP=build/Build/Products/Release-iphoneos/QemuDroid.app
+          mkdir -p "$APP/Frameworks"
+          cp -R Frameworks/*.framework "$APP/Frameworks/"
+          xattr -cr "$APP" 2>/dev/null || true
+          echo "Embedded: $(ls "$APP/Frameworks" | wc -l) frameworks"
+          du -sh "$APP"
+
       - name: Package Payload → IPA
         working-directory: ios
         run: |
           mkdir -p out/Payload
+          rm -rf out/Payload/QemuDroid.app
           cp -R build/Build/Products/Release-iphoneos/QemuDroid.app out/Payload/
           cd out
+          rm -f ../QemuDroid-unsigned.ipa
           zip -q -r ../QemuDroid-unsigned.ipa Payload
           ls -la ../QemuDroid-unsigned.ipa
 

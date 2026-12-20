@@ -34,8 +34,18 @@ fi
 
 DEV="$DST?offset=$OFFSET"
 
+# 老版本脚本把 libGLES_swiftshader.so 指到了 libGLESv2_swiftshader.so（GLES 库，
+# 不含 eglGetProcAddress）→ 老式 libEGL 加载器会报 "can't find eglGetProcAddress()
+# in EGL driver library" 并空指针崩溃。正确的是指向 libEGL_swiftshader.so。
+fix_gles_alias() {
+  debugfs -w -R "rm /lib64/egl/libGLES_swiftshader.so" "$DEV" >/dev/null 2>&1 || true
+  debugfs -w -R "symlink /lib64/egl/libGLES_swiftshader.so libEGL_swiftshader.so" "$DEV" >/dev/null 2>&1 || true
+}
+
 if debugfs -R "stat /lib64/egl/libEGL_swiftshader.so" "$DEV" 2>/dev/null | grep -q "Inode:"; then
-  echo "==> SwiftShader 已存在于 $DST，跳过注入"
+  fix_gles_alias
+  e2fsck -fy "$DEV" >/dev/null 2>&1 || true
+  echo "==> SwiftShader 已存在于 $DST，跳过注入（已校正 libGLES_swiftshader.so 软链）"
   exit 0
 fi
 
@@ -45,9 +55,9 @@ for f in libEGL_swiftshader.so libGLESv2_swiftshader.so libGLESv1_CM_swiftshader
   echo "  注入 /lib64/egl/$f"
 done
 
-# 顺便补一个 libGLES_swiftshader.so（老式 GLESv3 别名），省掉 libEGL 的一条 not found 日志
-# 说明：如果 debugfs 版本不支持 symlink 则忽略；不是必需。
-debugfs -w -R "symlink /lib64/egl/libGLES_swiftshader.so libGLESv2_swiftshader.so" "$DEV" >/dev/null 2>&1 || true
+# 8.1 的 libEGL 加载器会 dlopen "libGLES_<driver>.so" 并从中找全部 EGL 入口
+# （eglGetDisplay / eglGetProcAddress ...），所以这个别名必须指向 libEGL_swiftshader.so。
+fix_gles_alias
 
 rc=0; e2fsck -fy "$DEV" >/dev/null 2>&1 || rc=$?
 [ "$rc" -le 1 ] || { echo "e2fsck 失败: $rc"; exit 1; }
