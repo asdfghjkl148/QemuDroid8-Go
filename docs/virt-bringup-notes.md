@@ -119,3 +119,55 @@ zygote，因此到不了 `sys.boot_completed`。
   libGLESv1 / 软渲染 gralloc）补回镜像，配 `ro.hardware.egl=swiftshader`；
 - 或者在 iOS 侧（UTM 的 QEMU 10 + TCI）继续，UTM 的 QEMU 自带更完整的 virt
   显示设备，成功率更高。
+
+---
+
+## M2 iOS 侧：把 QEMU（TCI）接进 App（2026-12-20 晚）
+
+### 运行时来源
+
+- UTM（utmapp/UTM）GitHub Actions 的 artifact `Sysroot-ios-tci-arm64`（id 16119253851，2026-12-08，336 MB zip → 483 MB `sysroot.tgz`）。
+- 其中的 `Frameworks/qemu-aarch64-softmmu.framework/qemu-aarch64-softmmu` 是 **arm64 thin Mach-O dylib（189 MB，iOS 15+，TCI 解释执行）**。
+- 依赖闭包（BFS 全部 `@rpath/` 依赖）= **22 个 framework**：qemu-aarch64-softmmu、pixman-1.0、jpeg.62、epoxy.0、gio-2.0.0、gobject-2.0.0、glib-2.0.0、gmodule-2.0.0、zstd.1、slirp.0、spice-server.1、virglrenderer.1、crypto.1.1、ssl.1.1、ffi.8、iconv.2、intl.8、gstreamer/gstbase/gstapp/opus、vulkan.1（204 MB 二进制 → 32 MB tar.gz）。
+- 已上传到本仓库 Release `deps-ios-tci-arm64` 的资产 `qemu-ios-tci-frameworks-arm64.tar.gz`，`ios.yml` 构建时下载并放入 `ios/Frameworks/`，构建完复制进 `.app/Frameworks/`。
+
+### 为什么用 QMP 抓帧（关键发现）
+
+- `qemu-aarch64-softmmu` 只导出 65 个符号：`qemu_init` / `qemu_main_loop` / `qemu_cleanup` + QEMU plugin API。
+  **没有任何内部符号**（`address_space_map`、`ram_list` 等都拿不到），所以没法在宿主进程里直接读 guest 显存。
+- 方案：QEMU 以 `-display none -monitor none -qmp unix:<tmp>/qmp.sock,server=on,wait=off` 无头运行；
+  App 通过 QMP `human-monitor-command` 发 HMP 命令 `pmemsave 0x50000000 3686400 "<tmp>/frame.raw"`，读回 3.6 MB BGRA → `CGImage`。
+  实测（Linux QEMU 6.2 同参数）：`sys.boot_completed=1`，`pmemsave` 抓到完整 Launcher3 桌面（`docs/screenshots/qmp-pmemsave-launcher.png`）。**完全不需要 ramfb / SwiftShader 宿主显示设备**。
+- 停止：QMP `quit` → `qemu_main_loop` 返回 → `qemu_cleanup`。
+
+### 磁盘总线钉死（不依赖 QEMU 版本枚举顺序）
+
+`virt.c` 注释说明 `-device` 命令行顺序 → virtio-mmio 控制器地址递减，内核又按 DT 地址升序枚举，跨内核版本可能翻转。
+改为显式绑定总线（QEMU 6.2 实测；QEMU 10 的 virt.c 逻辑一致）：
+
+```
+-device virtio-blk-device,drive=systemd,bus=virtio-mmio-bus.0    # a000000 → vda → system
+-device virtio-blk-device,drive=cached,bus=virtio-mmio-bus.1     # a000200 → vdb → cache
+-device virtio-blk-device,drive=userdatad,bus=virtio-mmio-bus.2  # a000400 → vdc → data
+-device virtio-blk-device,drive=vendord,bus=virtio-mmio-bus.3    # a000600 → vdd → vendor
+```
+
+guest 里验证：`/dev/block/platform/a000000.virtio_mmio/by-name/vda1`、`a000600…/vdd1`。
+
+### 踩坑：SurfaceFlinger 空指针（`can't find eglGetProcAddress() in EGL driver library`）
+
+- 现象：`SurfaceFlinger::init → eglGetDisplay → Loader::load_driver` 调用空指针（pc=0）崩溃循环。
+- 根因：8.1 的 libEGL 会 `dlopen("libGLES_swiftshader.so")` 并从中找全部 EGL 入口；旧版注入脚本把这个软链指到了
+  `libGLESv2_swiftshader.so`（纯 GLES 库，只有 `glGetString` 等，**没有** `eglGetProcAddress`）→ 崩溃。
+- 修复：`libGLES_swiftshader.so → libEGL_swiftshader.so`（`tools/inject_swiftshader.sh` 已改，幂等校正）。
+  修复后 surfaceflinger / zygote 存活，约 3 分钟到 `sys.boot_completed=1` + Launcher 桌面（QMP 抓帧确认）。
+- 发行 zip（`Release build-1` 的 `QemuDroid8-Go-arm64.zip`，2026-12-20 19:40 重新上传，288,560,989 B）已包含：
+  GPT 名 `vda1`/`vdd1` + 修正后的软链，App 直接读取无需运行时改名。
+
+### iOS App 侧实现（`ios/QemuDroid/QemuEngine.swift`、`VMRunView.swift`）
+
+- `chdir(.app/Frameworks)` → `dlopen("qemu-aarch64-softmmu.framework/qemu-aarch64-softmmu")` → `dlsym` 三入口 → `pthread_create`（QOS user-interactive）里 `qemu_init(argc, argv, envp)` → `qemu_main_loop()` → `qemu_cleanup()`。
+- 环境：`TMPDIR/XDG_RUNTIME_DIR/HOME` 指向 App 沙盒 `tmp/qemudroid`；`LD_RUNPATH_SEARCH_PATHS=@executable_path/Frameworks`（project.yml）。
+- QMP：POSIX `AF_UNIX` socket + 行分隔 JSON（跳过 event）；`pmemsave` 每 ~0.32 s 抓一次，与上一帧字节比较无变化则跳过 `CGImage` 重建。
+- 串口：`-chardev socket,id=ser0,path=…,server=on,wait=off,logfile=…,logappend=on -serial chardev:ser0`，运行页尾部显示最近 6 行。
+- CI：`ios.yml` 新增「Fetch QEMU iOS-TCI frameworks」「Embed QEMU frameworks into .app」两步；`Release build-3` 的 `QemuDroid-unsigned.ipa` = 32,379,892 B（22 frameworks + `virt-patched.dtb` + 主程序 789 KB）。

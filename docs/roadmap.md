@@ -9,14 +9,15 @@
 - [x] iOS 16 SwiftUI 控制台（镜像预检 / 参数 / 日志 / 引擎页）+ `ios.yml` 出未签名 IPA
 - [x] 同管线 x86_64 镜像 TCG 启动验证（boot_completed=1，Launcher3 / SystemUI / WebView）
 
-## M2（核心，进行中）：让虚拟机真正跑起来
+## M2（引擎已接入，iPhone 真机待验证）：让虚拟机真正跑起来
 
-> **2026-12-20 晚更新**：镜像侧在通用 QEMU `virt` 机上已完整打通（simple-framebuffer + vendor 注入
-> SwiftShader → `sys.boot_completed=1`、Launcher/Settings 正常渲染，见 `virt-bringup-notes.md`）。
-> 第 2 条「ranchu/goldfish 虚拟硬件」已用「virt + simplefb + SwiftShader + hwcomposer.ranchu/gralloc.default」
-> 绕开，不需要 goldfish。**剩余工作只剩 iOS 侧**：① 用 UTM 的 QEMU（TCG）编出 iOS framework（GitHub
-> Actions macos runner）；② 把 simplefb 显存（guest phys 0x50000000）接到 iOS 视图（给 QEMU 加一个
-> 固定参数的 ramfb 类显示设备或打补丁让 ramfb 免 fw_cfg 配置）；③ 触控注入；④ 正式 IPA。
+> **2026-12-20 晚更新（两次）**：
+> 1. 镜像侧：通用 QEMU `virt` 上已完整打通（simple-framebuffer + vendor 注入 SwiftShader → `sys.boot_completed=1`、Launcher/Settings 正常渲染，见 `virt-bringup-notes.md`）。
+> 2. iOS 侧：已接入 UTM 的 iOS-TCI 构建 `qemu-aarch64-softmmu.framework`（dlopen + `qemu_init/main_loop/cleanup`）；
+>    画面用 QMP `pmemsave 0x50000000 3686400` 从 simplefb 显存抓帧 → SwiftUI；磁盘钉在 `virtio-mmio-bus.0~3`；
+>    修复了 `libGLES_swiftshader.so` 软链指向错误（老式 libEGL 加载器从该名 lib 找 eglGetProcAddress）；
+>    GitHub Actions 已编出 `Release build-3` 未签名 IPA（~32 MB，内嵌 22 个 framework）。
+>    **剩下：iPhone 真机实机验证（首次冷启动 3~6 分钟）；之后是 M3 输入。**
 
 目标：在 iOS 16（A11，侧载、无 JIT）上，点「启动」后能看到 Android 内核日志并启动到 `init`。
 
