@@ -123,17 +123,20 @@ enum ImagePreflight {
         return false
     }
 
+    /// 摘要只采样文件开头 1 MiB（“前缀”），避免把 600+ MB 的 system.img 整个读一遍卡住界面
+    static let sha1SampleBytes = 1024 * 1024
+
     static func sha1Prefix(_ url: URL, bytes: Int) -> String? {
         guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? fh.close() }
         var hasher = Insecure.SHA1()
-        while true {
-            let chunk: Data
+        var remaining = sha1SampleBytes
+        while remaining > 0 {
             do {
-                guard let d = try fh.read(upToCount: 4 * 1024 * 1024), !d.isEmpty else { break }
-                chunk = d
+                guard let d = try fh.read(upToCount: min(256 * 1024, remaining)), !d.isEmpty else { break }
+                hasher.update(data: d)
+                remaining -= d.count
             } catch { return nil }
-            hasher.update(data: chunk)
         }
         let digest = hasher.finalize()
         return digest.prefix(bytes).map { String(format: "%02x", $0) }.joined()

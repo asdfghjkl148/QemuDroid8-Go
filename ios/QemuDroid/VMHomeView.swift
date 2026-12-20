@@ -87,6 +87,19 @@ struct VMHomeView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+
+                Button {
+                    if !state.discoverInDocuments() {
+                        alertMessage = "没在 App 的「文稿」目录里找到镜像。\n把 QemuDroid8-Go-arm64 整个文件夹拷到「文件」App →「我的 iPhone」→「QemuDroid」里，再点这个按钮。"
+                    }
+                } label: {
+                    Label("在 App 文稿目录里自动查找", systemImage: "internaldrive")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                Text("也可以不用选择器：在「文件」App 里长按 QemuDroid8-Go-arm64 → 拷贝 → 粘贴到 我的 iPhone → QemuDroid，然后点上面的自动查找。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -100,11 +113,22 @@ struct VMHomeView: View {
                     Label("镜像预检", systemImage: "checklist")
                         .font(.headline)
                     Spacer()
-                    Button("重新预检") { state.runPreflight() }
-                        .font(.footnote)
-                        .disabled(state.imagesFolder == nil)
+                    if state.preflightRunning {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                            Text("预检中…").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Button("重新预检") { state.runPreflight() }
+                            .font(.footnote)
+                            .disabled(state.imagesFolder == nil)
+                    }
                 }
-                if state.preflight.isEmpty {
+                if state.preflightRunning && state.preflight.isEmpty {
+                    Text("正在检查镜像文件，请稍候…")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else if state.preflight.isEmpty {
                     Text("选择镜像目录后会自动检查：内核、ramdisk、system、vendor、userdata、API 级别与 Go 低内存属性。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -218,9 +242,17 @@ struct VMHomeView: View {
     }
 
     private func startTapped() {
-        state.runPreflight()
         guard let folder = state.imagesFolder else {
             alertMessage = EngineError.imagesMissing.errorDescription
+            return
+        }
+        if state.preflightRunning {
+            alertMessage = "镜像预检还在进行中，请等预检通过后再点启动。"
+            return
+        }
+        if !state.preflightRan {
+            state.runPreflight()
+            alertMessage = "先做一次镜像预检，通过后请再点「启动虚拟机」。"
             return
         }
         if state.preflight.contains(where: { $0.status == .fail }) {

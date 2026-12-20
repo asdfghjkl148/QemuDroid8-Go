@@ -15,6 +15,7 @@ final class AppState: ObservableObject {
     @Published var imagesFolder: URL?
     @Published var preflight: [PreflightItem] = []
     @Published var preflightRan = false
+    @Published var preflightRunning = false
     @Published var logs: [LogLine] = []
     @Published var engineMessage: String?
 
@@ -55,8 +56,45 @@ final class AppState: ObservableObject {
         guard let data = defaults.data(forKey: folderKey) else { return }
         var stale = false
         if let url = try? URL(resolvingBookmarkData: data, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale) {
-            imagesFolder = url
+            let ok = url.startAccessingSecurityScopedResource()
+            let good = FileManager.default.fileExists(atPath: url.appendingPathComponent("kernel-ranchu").path)
+            if ok { url.stopAccessingSecurityScopedResource() }
+            if good && !stale {
+                imagesFolder = url
+                return
+            }
         }
+        // 书签失效（重装 App / 文件被移动）就丢掉，等用户重新选择
+        defaults.removeObject(forKey: folderKey)
+    }
+
+    // MARK: - App 文稿目录自动查找（不用文件选择器）
+    // UIFileSharingEnabled 打开后，「文件」App → 我的 iPhone → QemuDroid 就是本 App 的 Documents。
+    // 把 QemuDroid8-Go-arm64 整个文件夹拷进去，这里递归找含 kernel-ranchu + system.img 的目录。
+    func findImagesFolderInDocuments() -> URL? {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
+        let fm = FileManager.default
+        func isImagesDir(_ u: URL) -> Bool {
+            fm.fileExists(atPath: u.appendingPathComponent("kernel-ranchu").path) &&
+            fm.fileExists(atPath: u.appendingPathComponent("system.img").path)
+        }
+        if isImagesDir(docs) { return docs }
+        guard let en = fm.enumerator(at: docs, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return nil }
+        for case let u as URL in en {
+            if (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true, isImagesDir(u) { return u }
+        }
+        return nil
+    }
+
+    @discardableResult
+    func discoverInDocuments() -> Bool {
+        if let found = findImagesFolderInDocuments() {
+            setImagesFolder(found)
+            runPreflight()
+            return true
+        }
+        appendLog("App 文稿目录里没有找到镜像文件夹")
+        return false
     }
 
     // MARK: - 日志
@@ -67,18 +105,26 @@ final class AppState: ObservableObject {
         if logs.count > 300 { logs.removeFirst(logs.count - 300) }
     }
 
-    // MARK: - 预检
+    // MARK: - 预检（后台线程执行，绝不阻塞主线程/界面）
     func runPreflight() {
         guard let folder = imagesFolder else {
             appendLog("预检失败：尚未选择镜像目录")
             return
         }
+        preflightRunning = true
         appendLog("开始镜像预检…")
-        let items = ImagePreflight.check(folder: folder)
-        preflight = items
-        preflightRan = true
-        let bad = items.filter { $0.status == .fail }.count
-        appendLog(bad == 0 ? "镜像预检通过 ✓" : "镜像预检发现 \(bad) 个问题")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let scoped = folder.startAccessingSecurityScopedResource()
+            let items = ImagePreflight.check(folder: folder)
+            if scoped { folder.stopAccessingSecurityScopedResource() }
+            DispatchQueue.main.async {
+                self.preflight = items
+                self.preflightRan = true
+                self.preflightRunning = false
+                let bad = items.filter { $0.status == .fail }.count
+                self.appendLog(bad == 0 ? "镜像预检通过 ✓" : "镜像预检发现 \(bad) 个问题")
+            }
+        }
     }
 
     /// 生成给引擎用的配置摘要（M2 引擎接入后直接消费）
