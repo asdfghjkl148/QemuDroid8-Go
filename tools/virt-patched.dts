@@ -394,6 +394,28 @@
 		compatible = "fixed-clock";
 	};
 
+
+
+	reserved-memory {
+		#address-cells = <0x02>;
+		#size-cells = <0x02>;
+		ranges;
+
+		fb_region@50000000 {
+			reg = <0x00 0x50000000 0x00 0x384000>;
+			no-map;
+		};
+	};
+
+	framebuffer@50000000 {
+		compatible = "simple-framebuffer";
+		reg = <0x00 0x50000000 0x00 0x384000>;
+		width = <0x500>;
+		height = <0x2d0>;
+		stride = <0x1400>;
+		format = "a8r8g8b8";
+	};
+
 	chosen {
 		stdout-path = "/pl011@9000000";
 		kaslr-seed = <0x25f3a0bf 0xbe175f58>;

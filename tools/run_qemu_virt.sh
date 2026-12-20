@@ -8,9 +8,12 @@
 #   - SELinux 策略从 /vendor/etc/selinux/precompiled_sepolicy 加载（permissive）
 #   - init 第二阶段启动，属性区 /dev/__properties__ 初始化成功
 #   - servicemanager / logd / vold / netd / adbd / zygote / surfaceflinger 等拉起
-#   - 停止原因：ranchu 图形栈（hwcomposer.ranchu、GLES 实现）在非 goldfish 的
-#     QEMU virt 机器上不可用，SurfaceFlinger 以 “couldn't find an OpenGL ES
-#     implementation” abort，随后 init 反复重启 zygote —— 尚未到达 boot_completed。
+#   - 图形栈已打通（2026-12-20 晚）：virt-patched.dtb 增加 simple-framebuffer 节点
+#     （显存 = 0x50000000 处 1280x720x32 的保留内存）+ vendor 注入 SwiftShader 后，
+#     SurfaceFlinger 以 Google SwiftShader (OpenGL ES 3.0) 初始化成功，
+#     实测到达 sys.boot_completed=1，并渲染出 Launcher 与 Settings 界面
+#     （截图见 docs/screenshots/virt-*.png）。
+#   - 画面导出：QEMU monitor `pmemsave 0x50000000 3686400 fb.raw`（BGRA8888）。
 #
 # 用法： tools/run_qemu_virt.sh <镜像目录> [内存MB]
 #   <镜像目录> 为 tools/build_image.sh 的产物目录（含 kernel-ranchu、ramdisk.img、
@@ -30,8 +33,12 @@ mkdir -p "$WORK"
 #    GPT 分区名改成 vda1 / vdd1。
 if [ ! -f "$WORK/sys-vda1.img" ]; then
   cp "$DIR/system.img" "$WORK/sys-vda1.img"
-  cp "$DIR/vendor.img" "$WORK/ven-vdd1.img"
   python3 "$HERE/rename_gpt.py" "$WORK/sys-vda1.img" vda1
+fi
+if [ ! -f "$WORK/ven-vdd1.img" ]; then
+  cp --sparse=always "$DIR/vendor.img" "$WORK/ven-vdd1.img"
+  # 老版本镜像里没有 SwiftShader —— 这里幂等补注入（已注入则脚本直接跳过）
+  bash "$HERE/inject_swiftshader.sh" "$WORK/ven-vdd1.img"
   python3 "$HERE/rename_gpt.py" "$WORK/ven-vdd1.img" vdd1
 fi
 

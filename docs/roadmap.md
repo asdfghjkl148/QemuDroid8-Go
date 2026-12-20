@@ -9,7 +9,14 @@
 - [x] iOS 16 SwiftUI 控制台（镜像预检 / 参数 / 日志 / 引擎页）+ `ios.yml` 出未签名 IPA
 - [x] 同管线 x86_64 镜像 TCG 启动验证（boot_completed=1，Launcher3 / SystemUI / WebView）
 
-## M2（核心，未开始）：让虚拟机真正跑起来
+## M2（核心，进行中）：让虚拟机真正跑起来
+
+> **2026-12-20 晚更新**：镜像侧在通用 QEMU `virt` 机上已完整打通（simple-framebuffer + vendor 注入
+> SwiftShader → `sys.boot_completed=1`、Launcher/Settings 正常渲染，见 `virt-bringup-notes.md`）。
+> 第 2 条「ranchu/goldfish 虚拟硬件」已用「virt + simplefb + SwiftShader + hwcomposer.ranchu/gralloc.default」
+> 绕开，不需要 goldfish。**剩余工作只剩 iOS 侧**：① 用 UTM 的 QEMU（TCG）编出 iOS framework（GitHub
+> Actions macos runner）；② 把 simplefb 显存（guest phys 0x50000000）接到 iOS 视图（给 QEMU 加一个
+> 固定参数的 ramfb 类显示设备或打补丁让 ramfb 免 fw_cfg 配置）；③ 触控注入；④ 正式 IPA。
 
 目标：在 iOS 16（A11，侧载、无 JIT）上，点「启动」后能看到 Android 内核日志并启动到 `init`。
 

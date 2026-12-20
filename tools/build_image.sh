@@ -47,6 +47,11 @@ rc=0; e2fsck -fy "$WORK/userdata_small.img" >/dev/null 2>&1 || rc=$?
 cp "$WORK/userdata_small.img" "$OUT/userdata.img"
 cp -f "$BASE/kernel-ranchu" "$BASE/ramdisk.img" "$BASE/vendor.img" "$BASE/encryptionkey.img" \
       "$BASE/source.properties" "$BASE/advancedFeatures.ini" "$BASE/NOTICE.txt" "$OUT/"
+# 给 arm64 vendor 注入 SwiftShader（CPU GLES）：通用 QEMU virt 机没有 goldfish GLES 通道，
+# 没有它 SurfaceFlinger 会 abort；注入后可在普通 QEMU 上完整开机到桌面（见 docs/virt-bringup-notes.md）
+if [ "$ABI" = "arm64" ]; then
+  bash tools/inject_swiftshader.sh "$OUT/vendor.img"
+fi
 # 镜像包外层 build.prop 也同步放进 Go 属性（App 预检会读它）
 if [ -f "$OUT/build.prop" ] && ! grep -q "ro.config.low_ram=true" "$OUT/build.prop"; then
   printf '\nro.config.low_ram=true\n' >> "$OUT/build.prop"

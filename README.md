@@ -14,11 +14,18 @@
 |---|---|
 | 镜像管线 `tools/`（下载官方镜像 → 裁剪 → 缩容 → 重建 GPT → 打包） | ✅ 已在本机 Linux 端到端跑通（约 2 分 20 秒） |
 | arm64 精简镜像包 `QemuDroid8-Go-arm64` | ✅ 已产出：`system.img` 2560 MiB → **640 MiB**，`userdata.img` 576 MiB → **16 MiB**，整包 zip ≈ **262 MiB** |
-| 裁剪镜像能否开机 | ✅ 已用**同一套管线**裁剪官方 x86_64 镜像并在 Android Emulator（TCG 软件模拟）上验证：`sys.boot_completed=1`，Launcher3 / SystemUI / Settings / WebView 正常，HTTP 页面可渲染（见下方截图） |
+| 裁剪镜像能否开机（x86_64 / 官方 Emulator） | ✅ 用**同一套管线**裁剪官方 x86_64 镜像并在 Android Emulator（TCG 软件模拟）上验证：`sys.boot_completed=1`，Launcher3 / SystemUI / Settings / WebView 正常，HTTP 页面可渲染（见下方截图） |
+| **arm64 精简镜像能否在通用 QEMU `virt` 上开机** | ✅ 已在云主机 `qemu-system-aarch64 6.2` 上实测：**`sys.boot_completed=1`，启动动画 / Launcher3 / Settings 均正常渲染**（simple-framebuffer + SwiftShader 注入；见 `docs/virt-bringup-notes.md` 与下方截图） |
 | iOS 控制台 App（SwiftUI，iOS 16） | ⚠️ 代码已完成，提供 XcodeGen 工程和 GitHub Actions 打包未签名 IPA；**本机无 macOS，尚未实际编译验证** |
-| QEMU 内核接入（真正启动 Android） | ❌ 未开始（M2）。当前 App 里是占位引擎，点「启动」会如实提示未内嵌内核，不做假启动 |
+| iOS 上的 QEMU 引擎（真正在手机上启动 Android） | ❌ 未开始（M2）。当前 App 里是占位引擎，点「启动」会如实提示未内嵌内核，不做假启动 |
 
-截图（x86_64 验证镜像，TCG 软件模拟，1280×720）：
+截图 1：arm64 镜像在通用 QEMU `virt` 机上（simplefb + SwiftShader 软件渲染，1280×720，从显存导出的真实画面）：
+
+![bootanimation](docs/screenshots/virt-bootanim.png)
+![Launcher](docs/screenshots/virt-launcher.jpg)
+![Settings](docs/screenshots/virt-settings.png)
+
+截图 2：x86_64 验证镜像（Android Emulator，TCG 软件模拟，1280×720）：
 
 ![开进桌面](docs/screenshots/boot-launcher-x86_64-tcg.png)
 ![WebView 渲染 HTTP 页面](docs/screenshots/webview-http-x86_64-tcg.png)
@@ -34,6 +41,11 @@ QemuDroid8-Go/
 │   ├── build_image.sh           # 一键管线：裁剪 → 缩容 → 重建 system.img → 缩 userdata → 打 zip
 │   ├── trim_go_edition.py       # 核心：debugfs 离线删 49 个预装应用 + 写入 Go 风格 low_ram 属性
 │   ├── gpt_partition.py         # 纯 Python：GPT 分区切出 / 重建（保留分区类型 GUID 与名字）
+│   ├── inject_swiftshader.sh    # 给 arm64 vendor.img 注入 SwiftShader（CPU GLES 2/3），通用 QEMU 开机必需
+│   ├── vendor-overlay/          # SwiftShader arm64 库（来自 API29 google_apis 镜像，已打 libc++ D2→D1 符号补丁）
+│   ├── rename_gpt.py            # 改 GPT 分区名（让内核 uevent PARTNAME 对上 DT fstab 的 vda1/vdd1）
+│   ├── run_qemu_virt.sh         # 在通用 QEMU virt 机上启动 arm64 镜像（已打通到桌面）
+│   ├── virt-patched.dts/.dtb    # virt 默认 DTB 补丁：DT fstab + simple-framebuffer(1280x720@0x50000000)
 │   └── run_android_emulator.sh  # 在 Linux 上用 Android Emulator 验证镜像（含无 KVM 的 TCG 说明）
 ├── ios/
 │   ├── project.yml              # XcodeGen 工程定义（iOS 16，无第三方依赖）
@@ -103,7 +115,11 @@ open QemuDroid.xcodeproj   # 选真机，关掉自动签名或填自己的 Team
    - 约 45 秒 `sys.boot_completed=1`，`ro.build.version.release=8.1.0`、`ro.config.low_ram=true`；
    - `system_server`、`com.android.systemui`、`com.android.launcher3` 正常；剩余 RAM 约 1.2 GB（1 GB 分配）。
    - WebView Shell 打开 `http://example.com` 正常渲染；打开 B 站 / `https://example.com` 空白 → 见下方「已知问题」。
-3. **未验证**：arm64 镜像在真机（iPhone 8 Plus）或 Apple Silicon 上的启动 —— 尚无 iOS QEMU 内核（M2）。
+3. **arm64 镜像在通用 QEMU `virt` 上开机**（`tools/run_qemu_virt.sh`，2 vCPU / 1024M，TCG）：
+   - 打通的图形栈：DT simple-framebuffer 提供 `/dev/graphics/fb0` → `hwcomposer.ranchu` + `gralloc.default`(fbdev) 不再崩溃 → vendor 注入 SwiftShader 后 SurfaceFlinger 以 `OpenGL ES 3.0 SwiftShader 4.1.0.5` 初始化；
+   - 约 3 分钟出 Launcher 桌面、`sys.boot_completed=1`，串口 root shell 下 `am start -a android.settings.SETTINGS` 成功且列表完整渲染（截图见上）；
+   - 详见 `docs/virt-bringup-notes.md`。
+4. **未验证**：arm64 镜像在真机（iPhone 8 Plus）上的启动 —— 尚无 iOS QEMU 引擎（M2）。
 
 ---
 
@@ -121,8 +137,8 @@ open QemuDroid.xcodeproj   # 选真机，关掉自动签名或填自己的 Team
 ## 路线图（详见 docs/roadmap.md）
 
 - **M1（已完成）**：裁剪镜像管线 + iOS 控制台壳 + 两个 GitHub Actions。
-- **M2**：接入 QEMU / UTM 内核（TCG），让 `kernel-ranchu` 真正在 iOS 上启动。
-- **M3**：图形输出、触控/键盘映射、更新 CA 证书库。
+- **M2**：接入 QEMU / UTM 内核（TCG），让 `kernel-ranchu` 真正在 iOS 上启动。镜像侧已就绪（通用 QEMU virt 上已开机到桌面）；剩 iOS 引擎编译 + 显示输出（simplefb 显存接到 iOS 视图）。
+- **M3**：触控/键盘映射、更新 CA 证书库。
 - **M4**：virtio-net 网络、APK 安装、低码率网页流媒体实测。
 
 ## 许可
